@@ -8,9 +8,7 @@ import requests
 
 app = FastAPI()
 
-origins = [
-    "*"
-]
+origins = ["https://leafai.vercel.app/"]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
