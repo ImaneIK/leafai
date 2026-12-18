@@ -1,3 +1,4 @@
+
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 import numpy as np
@@ -9,22 +10,17 @@ import psutil
 
 app = Flask(__name__)
 
-
-
-@app.after_request  # Enable CORS for all routes
-def enable_cors(response):
-    response.headers['Access-Control-Allow-Origin'] = '*'
-    response.headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS'
-    response.headers['Access-Control-Allow-Headers'] = 'Content-Type'
-    return response
-
+# Enable CORS
+CORS(app)
 
 # Measure memory before loading the model
 process = psutil.Process(os.getpid())
 before_load = process.memory_info().rss / (1024 * 1024)
 
-# Load the model
-MODEL = tf.keras.models.load_model("./models/1")
+# Load TensorFlow SavedModel
+MODEL = tf.saved_model.load("./models/1")
+INFER = MODEL.signatures["serving_default"]
+
 CLASS_NAMES = ["Early Blight", "Late Blight", "Healthy"]
 
 # Measure memory after loading the model
@@ -38,37 +34,53 @@ def ping():
 
 
 def read_file_as_image(data) -> np.ndarray:
-    image = np.array(Image.open(BytesIO(data)))
-    return image
+    image = Image.open(BytesIO(data)).convert("RGB")
+    image = image.resize((256, 256))
+    return np.array(image)
 
 
-@app.route('/predict', methods=['POST','OPTIONS'])
+@app.route('/predict', methods=['POST', 'OPTIONS'])
 def predict():
 
     if request.method == 'OPTIONS':
-        # Respond to preflight request
-        return 'This is a preflight request', 200
+        return '', 200
 
     if 'file' not in request.files:
         return jsonify({"error": "No file provided"}), 400
 
-    file = request.files['file']
-    image = read_file_as_image(file.read())
-    img_batch = np.expand_dims(image, 0)
+    try:
+        file = request.files['file']
 
-    # Perform prediction
-    predictions = MODEL.predict(img_batch)
-    predicted_class = CLASS_NAMES[np.argmax(predictions[0])]
-    confidence = np.max(predictions[0])
+        image = read_file_as_image(file.read())
+        img_batch = np.expand_dims(image, 0)
 
-    # Measure memory after inference
-    after_inference = process.memory_info().rss / (1024 * 1024)
-    print(f"Memory used during inference: {after_inference - after_load:.2f} MB")
+        # Convert input to float32
+        img_batch = tf.cast(img_batch, tf.float32)
 
-    return jsonify({
-        'class': predicted_class,
-        'confidence': float(confidence)
-    }), 200
+        # Perform prediction
+        predictions = INFER(
+            sequential_input=img_batch
+        )["dense_1"].numpy()
 
-# if __name__ == "__main__":
-#    app.run(host='0.0.0.0', port=8000)
+        predicted_class = CLASS_NAMES[np.argmax(predictions[0])]
+        confidence = np.max(predictions[0])
+
+        # Measure memory after inference
+        after_inference = process.memory_info().rss / (1024 * 1024)
+        print(
+            f"Memory used during inference: "
+            f"{after_inference - after_load:.2f} MB"
+        )
+
+        return jsonify({
+            'class': predicted_class,
+            'confidence': float(confidence * 100)
+        }), 200
+
+    except Exception as e:
+        print(f"Prediction error: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+if __name__ == "__main__":
+    app.run(host='0.0.0.0', port=8000, debug=True)
